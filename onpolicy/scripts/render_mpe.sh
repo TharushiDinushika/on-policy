@@ -1,8 +1,8 @@
 #!/bin/sh
 env="MPE"
-scenario="simple_speaker_listener"
-num_landmarks=3
-num_agents=2
+scenario="simple_tag_adapt"
+num_landmarks=0
+num_agents=3
 algo="rmappo"
 exp="check"
 seed_max=1
