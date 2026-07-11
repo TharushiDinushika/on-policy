@@ -14,6 +14,9 @@ def _t2n(x):
     return x.detach().cpu().numpy()
 
 def compute_coverage_rate(obs_batch, num_agents, num_landmarks, coverage_threshold=0.1):
+    if num_landmarks == 0:
+        return 0.0
+        
     lm_start = 4
     n_threads = obs_batch.shape[0]
     per_thread_coverage = []
@@ -122,6 +125,7 @@ class MPERunner(Runner):
         super(MPERunner, self).__init__(config)
         self._episode_reward_history   = []
         self._episode_coverage_history = []
+        self._episode_win_rate_history = []
        
     def run(self):
 
@@ -231,7 +235,18 @@ class MPERunner(Runner):
                     self._episode_reward_history.append(float(mean_ep_rew))
                     self._episode_coverage_history.append(float(coverage))
 
-                    print("  [eval] coverage rate: {:.3f}  final landmarks: {:.2f}  min LM dist: {:.3f}  inter-agent dist: {:.3f}  mean ep reward: {:.3f}".format(coverage, final_landmarks, min_lm_dist, inter_agent_dist, mean_ep_rew))
+                    # calculate episode win rate
+                    win_rates = []
+                    for count, info in enumerate(infos):
+                        if 'is_success' in infos[count][0].keys():
+                            win_rates.append(1 if infos[count][0]['is_success'] else 0)
+                    
+                    win_rate_str = ""
+                    if len(win_rates) > 0:
+                        win_rate_str = f"  win rate: {np.mean(win_rates):.3f}"
+                        self._episode_win_rate_history.append(float(np.mean(win_rates)))
+
+                    print("  [eval] coverage rate: {:.3f}  final landmarks: {:.2f}  min LM dist: {:.3f}  inter-agent dist: {:.3f}  mean ep reward: {:.3f}{}".format(coverage, final_landmarks, min_lm_dist, inter_agent_dist, mean_ep_rew, win_rate_str))
 
                 self.log_train(train_infos, total_num_steps)
 
@@ -262,8 +277,13 @@ class MPERunner(Runner):
         print(f"  Mean reward (all)    : {stats['mean']:.3f} ± {stats['std']:.3f}")
         print(f"  Jump-start reward    : {jump:.3f}  (first 10 episodes)")
         print(f"  Steps to convergence : episode {conv_ep}  (90% of peak)")
-        print(f"  Peak coverage rate   : {peak_cov:.3f}")
-        print(f"  Mean coverage rate   : {mean_cov:.3f}")
+        if self.all_args.scenario_name == "simple_spread":
+            print(f"  Peak coverage rate   : {peak_cov:.3f}")
+            print(f"  Mean coverage rate   : {mean_cov:.3f}")
+        elif self.all_args.scenario_name == "simple_tag_adapt":
+            if getattr(self, '_episode_win_rate_history', None):
+                win_rates = np.array(self._episode_win_rate_history) * 100
+                print(f"  Mean win rate        : {np.mean(win_rates):.2f} ± {np.std(win_rates):.2f} (%)")
         print("=" * 60 + "\n")
 
     def warmup(self):
