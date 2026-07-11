@@ -155,16 +155,16 @@ class Scenario(BaseScenario):
         # Entity features
         entity_feats = []
         
-        # Landmarks (padded to 5 dims to match other agents)
+        # Landmarks (padded to 6 dims to match other agents)
         for entity in world.landmarks:
             if not entity.boundary:
                 rel_pos = entity.state.p_pos - agent.state.p_pos
-                pad = np.zeros(3) # pad vel (2) and captured (1)
+                pad = np.zeros(4) # pad vel (2), captured (1), and is_prey (1)
                 entity_feats.append(np.concatenate([rel_pos, pad]))
                 
         agents = self.good_agents(world)
         
-        # Other agents (dim = 5: rel_pos(2) + vel(2) + captured(1))
+        # Other agents (dim = 6: rel_pos(2) + vel(2) + captured(1) + is_prey(1))
         for other in world.agents:
             if other is agent:
                 continue
@@ -176,10 +176,12 @@ class Scenario(BaseScenario):
                 ag_idx = agents.index(other)
                 is_captured = 1.0 if np.any(self.caught_matrix[:, ag_idx]) else 0.0
                 captured = np.array([is_captured])
+                is_prey = np.array([1.0])
             else:
                 captured = np.array([0.0])
+                is_prey = np.array([0.0])
                 
-            entity_feats.append(np.concatenate([rel_pos, vel, captured]))
+            entity_feats.append(np.concatenate([rel_pos, vel, captured, is_prey]))
             
         if len(entity_feats) > 0:
             return np.concatenate([self_feats] + entity_feats)
