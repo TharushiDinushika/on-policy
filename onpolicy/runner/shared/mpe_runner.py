@@ -13,6 +13,9 @@ def compute_coverage_rate(obs_batch, num_agents, num_landmarks, coverage_thresho
     n_threads = obs_batch.shape[0]
     per_thread_coverage = []
 
+    if num_landmarks == 0:
+        return 0.0
+
     for t in range(n_threads):
         covered = 0
         for lm in range(num_landmarks):
