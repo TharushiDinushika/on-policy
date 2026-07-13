@@ -230,6 +230,201 @@ class MPERunner(Runner):
                         })
                     
                     mean_ep_rew = np.mean([
+                    break
+        per_thread_coverage.append(covered / num_landmarks)
+
+    return float(np.mean(per_thread_coverage))
+
+def compute_min_landmark_distance(obs_batch, num_agents, num_landmarks):
+    lm_start = 4
+    n_threads = obs_batch.shape[0]
+    per_thread_min_dist = []
+
+    for t in range(n_threads):
+        lm_min_dists = []
+        for lm in range(num_landmarks):
+            lm_x_idx = lm_start + lm * 2
+            lm_y_idx = lm_start + lm * 2 + 1
+            min_dist = float('inf')
+            for agent_id in range(num_agents):
+                obs = obs_batch[t, agent_id]
+                if lm_y_idx >= len(obs):
+                    break
+                rel_x = obs[lm_x_idx]
+                rel_y = obs[lm_y_idx]
+                dist = np.sqrt(rel_x ** 2 + rel_y ** 2)
+                if dist < min_dist:
+                    min_dist = dist
+            if min_dist != float('inf'):
+                lm_min_dists.append(min_dist)
+        
+        if lm_min_dists:
+            per_thread_min_dist.append(np.mean(lm_min_dists))
+        else:
+            per_thread_min_dist.append(0.0)
+
+    return float(np.mean(per_thread_min_dist))
+
+def compute_inter_agent_distance(obs_batch, num_agents, num_landmarks):
+    if num_agents <= 1:
+        return 0.0
+    other_agent_start = 4 + 2 * num_landmarks
+    n_threads = obs_batch.shape[0]
+    per_thread_dist = []
+
+    for t in range(n_threads):
+        total_dist = 0
+        pairs = 0
+        for agent_id in range(num_agents):
+            obs = obs_batch[t, agent_id]
+            for other_idx in range(num_agents - 1):
+                x_idx = other_agent_start + other_idx * 2
+                y_idx = other_agent_start + other_idx * 2 + 1
+                if y_idx >= len(obs):
+                    break
+                rel_x = obs[x_idx]
+                rel_y = obs[y_idx]
+                dist = np.sqrt(rel_x ** 2 + rel_y ** 2)
+                total_dist += dist
+                pairs += 1
+        
+        if pairs > 0:
+            per_thread_dist.append(total_dist / pairs)
+        else:
+            per_thread_dist.append(0.0)
+
+    return float(np.mean(per_thread_dist))
+
+def compute_reward_metrics(reward_history):
+    arr = np.array(reward_history)
+    return {
+        "mean":  float(np.mean(arr)),
+        "std":   float(np.std(arr)),
+        "min":   float(np.min(arr)),
+        "max":   float(np.max(arr)),
+    }
+
+def steps_to_convergence(reward_log, threshold=0.9, smooth_window=10):
+    if len(reward_log) < smooth_window:
+        return len(reward_log)
+    arr     = np.array(reward_log)
+    kernel  = np.ones(smooth_window) / smooth_window
+    smooth  = np.convolve(arr, kernel, mode='valid')
+    peak    = smooth.max()
+    target  = threshold * peak
+    hits    = np.where(smooth >= target)[0]
+    return int(hits[0]) if len(hits) > 0 else len(reward_log)
+
+class MPERunner(Runner):
+    def __init__(self, config):
+        super(MPERunner, self).__init__(config)
+        self._episode_reward_history   = []
+        self._episode_coverage_history = []
+        self._episode_win_rate_history = []
+       
+    def run(self):
+
+        if self.use_render:
+            self.render()
+            return
+
+        self.warmup()   
+
+        start = time.time()
+        episodes = int(self.num_env_steps) // self.episode_length // self.n_rollout_threads
+
+        for episode in range(episodes):
+            if self.use_linear_lr_decay:
+                for agent_id in range(self.num_agents):
+                    self.trainer[agent_id].policy.lr_decay(episode, episodes)
+
+            for step in range(self.episode_length):
+                # Sample actions
+                values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env = self.collect(step)
+                    
+                # Obser reward and next obs
+                obs, rewards, dones, infos = self.envs.step(actions_env)
+
+                data = obs, rewards, dones, infos, values, actions, action_log_probs, rnn_states, rnn_states_critic 
+                
+                # insert data into buffer
+                self.insert(data)
+
+            # compute return and update network
+            self.compute()
+            train_infos = self.train()
+            
+            # post process
+            total_num_steps = (episode + 1) * self.episode_length * self.n_rollout_threads
+            
+            # save model
+            if (episode % self.save_interval == 0 or episode == episodes - 1):
+                self.save()
+
+            # log information
+            if episode % self.log_interval == 0:
+                end = time.time()
+                print("\n Scenario {} Algo {} Exp {} updates {}/{} episodes, total num timesteps {}/{}, FPS {}.\n"
+                        .format(self.all_args.scenario_name,
+                                self.algorithm_name,
+                                self.experiment_name,
+                                episode,
+                                episodes,
+                                total_num_steps,
+                                self.num_env_steps,
+                                int(total_num_steps / (end - start))))
+
+                if self.env_name == "MPE":
+                    for agent_id in range(self.num_agents):
+                        idv_rews = []
+                        for count, info in enumerate(infos):
+                            if 'individual_reward' in infos[count][agent_id].keys():
+                                idv_rews.append(infos[count][agent_id].get('individual_reward', 0))
+                        train_infos[agent_id].update({'individual_rewards': np.mean(idv_rews)})
+                        train_infos[agent_id].update({"average_episode_rewards": np.mean(self.buffer[agent_id].rewards) * self.episode_length})
+                    
+                    # compute average coverage rate over the entire episode
+                    obs_batch = np.stack(
+                        [self.buffer[aid].obs[:-1] for aid in range(self.num_agents)],
+                        axis=2)
+                    obs_batch = obs_batch.reshape(-1, self.num_agents, obs_batch.shape[-1])
+                    num_landmarks = getattr(self.all_args, "num_landmarks", self.num_agents)
+                    coverage = compute_coverage_rate(
+                        obs_batch,
+                        num_agents=self.num_agents,
+                        num_landmarks=num_landmarks,
+                    )
+                    
+                    final_obs_batch = np.stack(
+                        [self.buffer[aid].obs[-2] for aid in range(self.num_agents)],
+                        axis=1)
+                    final_coverage = compute_coverage_rate(
+                        final_obs_batch,
+                        num_agents=self.num_agents,
+                        num_landmarks=num_landmarks,
+                    )
+                    final_landmarks = final_coverage * num_landmarks
+
+                    min_lm_dist = compute_min_landmark_distance(
+                        obs_batch,
+                        num_agents=self.num_agents,
+                        num_landmarks=num_landmarks,
+                    )
+                    inter_agent_dist = compute_inter_agent_distance(
+                        obs_batch,
+                        num_agents=self.num_agents,
+                        num_landmarks=num_landmarks,
+                    )
+
+                    for agent_id in range(self.num_agents):
+                        train_infos[agent_id].update({
+                            "landmark_coverage_rate": coverage,
+                            "final_covered_landmarks": final_landmarks,
+                            "min_landmark_distance": min_lm_dist,
+                            "inter_agent_distance": inter_agent_dist,
+                        })
+                    
+                    mean_ep_rew = np.mean([
                         train_infos[aid]["average_episode_rewards"]
                         for aid in range(self.num_agents)])
                     self._episode_reward_history.append(float(mean_ep_rew))
@@ -237,9 +432,9 @@ class MPERunner(Runner):
 
                     # calculate episode win rate
                     win_rates = []
-                    for count, info in enumerate(infos):
-                        if 'is_success' in infos[count][0].keys():
-                            win_rates.append(1 if infos[count][0]['is_success'] else 0)
+                    for info in infos:
+                        if 'is_success' in info[0].keys():
+                            win_rates.append(1 if info[0]['is_success'] else 0)
                     
                     win_rate_str = ""
                     if len(win_rates) > 0:
@@ -604,7 +799,7 @@ class MPERunner(Runner):
             win_rate_str = ""
             if len(render_win_rates) > 0:
                 win_rate_mean = np.mean(render_win_rates) * 100
-                win_rate_std = (np.std(render_win_rates) * 100) / np.sqrt(max(1, len(render_win_rates)))
+                win_rate_std = (np.std(render_win_rates) * 100) / np.sqrt(len(render_win_rates))
                 win_rate_str = f"  win rate: {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)"
             print(win_rate_str)
         

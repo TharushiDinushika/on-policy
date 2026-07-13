@@ -150,9 +150,9 @@ class MPERunner(Runner):
 
                 if self.all_args.scenario_name == "simple_tag_adapt":
                     win_rates = []
-                    for count, info in enumerate(infos):
-                        if 'is_success' in infos[count][0].keys():
-                            win_rates.append(1 if infos[count][0]['is_success'] else 0)
+                    for info in infos:
+                        if 'is_success' in info[0].keys():
+                            win_rates.append(1 if info[0]['is_success'] else 0)
                     
                     win_rate_str = ""
                     if len(win_rates) > 0:
@@ -331,14 +331,14 @@ class MPERunner(Runner):
             print("eval average episode rewards of agent: " + str(eval_average_episode_rewards) + f"  coverage: {mean_coverage:.3f}  final landmarks: {final_landmarks:.2f}")
         elif self.all_args.scenario_name == "simple_tag_adapt":
             win_rates = []
-            for count, info in enumerate(eval_infos):
-                if 'is_success' in eval_infos[count][0].keys():
-                    win_rates.append(1 if eval_infos[count][0]['is_success'] else 0)
+            for info in eval_infos:
+                if 'is_success' in info[0].keys():
+                    win_rates.append(1 if info[0]['is_success'] else 0)
             
             win_rate_str = ""
             if len(win_rates) > 0:
                 win_rate_mean = np.mean(win_rates) * 100
-                win_rate_std = (np.std(win_rates) * 100) / np.sqrt(max(1, len(win_rates)))
+                win_rate_std = (np.std(win_rates) * 100) / np.sqrt(len(win_rates))
                 win_rate_str = f"  win rate: {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)"
                 eval_env_infos['eval_win_rate'] = [win_rate_mean]
 
@@ -450,7 +450,7 @@ class MPERunner(Runner):
         elif self.all_args.scenario_name == "simple_tag_adapt":
             if len(render_win_rates) > 0:
                 win_rate_mean = np.mean(render_win_rates) * 100
-                win_rate_std = (np.std(render_win_rates) * 100) / np.sqrt(max(1, len(render_win_rates)))
+                win_rate_std = (np.std(render_win_rates) * 100) / np.sqrt(len(render_win_rates))
                 print(f"  Mean win rate : {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)")
 
         if self.all_args.save_gifs:

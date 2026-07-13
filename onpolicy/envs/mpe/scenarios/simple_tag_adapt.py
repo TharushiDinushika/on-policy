@@ -14,7 +14,7 @@ class Scenario(BaseScenario):
         num_landmarks = 0 # No blocks in ADAPT setup
         
         # Automatic scaling env according to agent number (logarithmic)
-        world.arena_size = max(1.0, np.log(max(2, num_agents)) / np.log(4.0))
+        world.arena_size = max(1.0, np.log(max(2, num_agents)) / np.log(6.0))
         
         # add agents
         world.agents = [Agent() for i in range(num_agents)]
