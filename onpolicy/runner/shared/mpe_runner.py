@@ -148,18 +148,24 @@ class MPERunner(Runner):
                 if mean_ep_rew > self._best_mean_reward:
                     self._best_mean_reward = mean_ep_rew
 
-                # calculate episode win rate
-                win_rates = []
-                for count, info in enumerate(infos):
-                    if 'is_success' in infos[count][0].keys():
-                        win_rates.append(1 if infos[count][0]['is_success'] else 0)
-                
-                win_rate_str = ""
-                if len(win_rates) > 0:
-                    win_rate_str = f"  win rate: {np.mean(win_rates):.3f}"
-                    self._episode_win_rate_history.append(float(np.mean(win_rates)))
-
-                print(f"  [train] mean ep reward: {mean_ep_rew:.3f}{win_rate_str}")
+                if self.all_args.scenario_name == "simple_tag_adapt":
+                    win_rates = []
+                    for count, info in enumerate(infos):
+                        if 'is_success' in infos[count][0].keys():
+                            win_rates.append(1 if infos[count][0]['is_success'] else 0)
+                    
+                    win_rate_str = ""
+                    if len(win_rates) > 0:
+                        win_rate = np.mean(win_rates)
+                        self._episode_win_rate_history.append(win_rate)
+                        win_rate_str = f"  win rate: {win_rate:.3f}"
+                        if type(train_infos) == list:
+                            train_infos[0]["win_rate"] = win_rate
+                        else:
+                            train_infos["win_rate"] = win_rate
+                    print(f"  [train] mean ep reward: {mean_ep_rew:.3f}{win_rate_str}")
+                else:
+                    print(f"  [train] mean ep reward: {mean_ep_rew:.3f}")
                 self.log_train(train_infos, total_num_steps)
                 self.log_env(env_infos, total_num_steps)
 
@@ -187,7 +193,8 @@ class MPERunner(Runner):
         print("  TRAINING SUMMARY")
         print("=" * 60)
         print(f"  Peak reward          : {stats['max']:.3f}")
-        print(f"  Mean reward (all)    : {stats['mean']:.3f} ± {stats['std']:.3f}")
+        std_err = stats['std'] / np.sqrt(max(1, len(self._episode_reward_history)))
+        print(f"  Mean reward (all)    : {stats['mean']:.3f} ± {std_err:.3f}")
         print(f"  Jump-start reward    : {jump:.3f}  (first 10 episodes)")
         print(f"  Steps to convergence : episode {conv_ep}  (90% of peak)")
         
@@ -197,7 +204,9 @@ class MPERunner(Runner):
         elif self.all_args.scenario_name == "simple_tag_adapt":
             if getattr(self, '_episode_win_rate_history', None):
                 win_rates = np.array(self._episode_win_rate_history) * 100
-                print(f"  Mean win rate        : {np.mean(win_rates):.2f} ± {np.std(win_rates):.2f} (%)")
+                win_rate_mean = np.mean(win_rates)
+                win_rate_std = np.std(win_rates) / np.sqrt(max(1, len(win_rates)))
+                print(f"  Mean win rate        : {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)")
                 
         print(f"  Best model saved     : (peak mean reward: {self._best_mean_reward:.3f})")
         print("=" * 60 + "\n")
@@ -311,13 +320,31 @@ class MPERunner(Runner):
         eval_env_infos = {}
         eval_env_infos['eval_average_episode_rewards'] = np.sum(np.array(eval_episode_rewards), axis=0)
         eval_average_episode_rewards = np.mean(eval_env_infos['eval_average_episode_rewards'])
-        mean_coverage = float(np.mean(eval_coverage_rates))
-        num_landmarks = getattr(self.all_args, "num_landmarks", self.num_agents)
-        final_landmarks = float(eval_coverage_rates[-2] * num_landmarks) if len(eval_coverage_rates) >= 2 else 0.0
         
-        eval_env_infos['eval_landmark_coverage_rate'] = mean_coverage
-        eval_env_infos['eval_final_covered_landmarks'] = final_landmarks
-        print("eval average episode rewards of agent: " + str(eval_average_episode_rewards) + f"  coverage: {mean_coverage:.3f}  final landmarks: {final_landmarks:.2f}")
+        if self.all_args.scenario_name == "simple_spread":
+            mean_coverage = float(np.mean(eval_coverage_rates))
+            num_landmarks = getattr(self.all_args, "num_landmarks", self.num_agents)
+            final_landmarks = float(eval_coverage_rates[-2] * num_landmarks) if len(eval_coverage_rates) >= 2 else 0.0
+            
+            eval_env_infos['eval_landmark_coverage_rate'] = mean_coverage
+            eval_env_infos['eval_final_covered_landmarks'] = final_landmarks
+            print("eval average episode rewards of agent: " + str(eval_average_episode_rewards) + f"  coverage: {mean_coverage:.3f}  final landmarks: {final_landmarks:.2f}")
+        elif self.all_args.scenario_name == "simple_tag_adapt":
+            win_rates = []
+            for count, info in enumerate(eval_infos):
+                if 'is_success' in eval_infos[count][0].keys():
+                    win_rates.append(1 if eval_infos[count][0]['is_success'] else 0)
+            
+            win_rate_str = ""
+            if len(win_rates) > 0:
+                win_rate_mean = np.mean(win_rates) * 100
+                win_rate_std = (np.std(win_rates) * 100) / np.sqrt(max(1, len(win_rates)))
+                win_rate_str = f"  win rate: {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)"
+                eval_env_infos['eval_win_rate'] = [win_rate_mean]
+
+            print("eval average episode rewards of team: {:.3f}{}".format(eval_average_episode_rewards, win_rate_str))
+        else:
+            print("eval average episode rewards of team: {:.3f}".format(eval_average_episode_rewards))
         self.log_env(eval_env_infos, total_num_steps)
 
     @torch.no_grad()
@@ -327,6 +354,8 @@ class MPERunner(Runner):
         
         all_frames = []
         render_coverage = []
+        render_win_rates = []
+        render_rewards = []
         for episode in range(self.all_args.render_episodes):
             obs = envs.reset()
             episode_coverage = []
@@ -394,9 +423,35 @@ class MPERunner(Runner):
             num_landmarks = getattr(self.all_args, "num_landmarks", self.num_agents)
             final_cov = float(episode_coverage[-2] * num_landmarks) if len(episode_coverage) >= 2 else 0.0
             
-            print("average episode rewards is: " + str(np.mean(np.sum(np.array(episode_rewards), axis=0))) + f"  coverage: {mean_ep_cov:.3f}  final landmarks: {final_cov:.2f}")
+            win_rates = []
+            if self.all_args.scenario_name == "simple_tag_adapt":
+                for info in infos:
+                    if 'is_success' in info[0].keys():
+                        win_rates.append(1 if info[0]['is_success'] else 0)
+                if len(win_rates) > 0:
+                    render_win_rates.append(np.mean(win_rates))
+            
+            avg_rew = np.mean(np.sum(np.array(episode_rewards), axis=0))
+            render_rewards.append(avg_rew)
+            if self.all_args.scenario_name == "simple_spread":
+                print("average episode rewards is: " + str(avg_rew) + f"  coverage: {mean_ep_cov:.3f}  final landmarks: {final_cov:.2f}")
+            elif self.all_args.scenario_name == "simple_tag_adapt":
+                win_rate_str = f"  win rate: {np.mean(win_rates)*100:.2f}%" if len(win_rates) > 0 else ""
+                print(f"average episode rewards is: {avg_rew:.3f}{win_rate_str}")
+            else:
+                print(f"average episode rewards is: {avg_rew:.3f}")
 
-        print(f"  Mean coverage : {np.mean(render_coverage):.3f} ± {np.std(render_coverage):.3f}")
+        rew_mean = np.mean(render_rewards) if len(render_rewards) > 0 else 0.0
+        rew_std_err = np.std(render_rewards) / np.sqrt(max(1, len(render_rewards)))
+        print(f"  Mean reward   : {rew_mean:.3f} ± {rew_std_err:.3f}")
+
+        if self.all_args.scenario_name == "simple_spread":
+            print(f"  Mean coverage : {np.mean(render_coverage):.3f} ± {np.std(render_coverage):.3f}")
+        elif self.all_args.scenario_name == "simple_tag_adapt":
+            if len(render_win_rates) > 0:
+                win_rate_mean = np.mean(render_win_rates) * 100
+                win_rate_std = (np.std(render_win_rates) * 100) / np.sqrt(max(1, len(render_win_rates)))
+                print(f"  Mean win rate : {win_rate_mean:.2f} ± {win_rate_std:.2f} (%)")
 
         if self.all_args.save_gifs:
             imageio.mimsave(str(self.gif_dir) + '/render.gif', all_frames, duration=self.all_args.ifi)
