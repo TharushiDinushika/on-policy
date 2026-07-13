@@ -161,7 +161,11 @@ def main(args):
         from onpolicy.runner.separated.mpe_runner import MPERunner as Runner
 
     runner = Runner(config)
-    runner.run()
+    if all_args.num_env_steps == 0:
+        print(f"[eval] Zero-shot evaluation (num_env_steps=0)")
+        runner.eval(0)
+    else:
+        runner.run()
     
     # post process
     envs.close()
